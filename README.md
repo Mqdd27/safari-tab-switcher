@@ -77,3 +77,7 @@ Needs the Xcode Command Line Tools (`xcode-select --install`).
 ./build.sh        # build and install to ~/Applications
 ./build.sh --dmg  # build a .dmg in build/
 ```
+
+## License
+
+[MIT](LICENSE)
