@@ -2,6 +2,8 @@
 
 Ctrl+Tab for Safari in the order you last used your tabs, with page previews.
 
+![The tab switcher showing recent tabs as a grid of page previews](docs/overlay.png)
+
 Safari's own Ctrl+Tab moves to the next tab in the tab bar. This app takes you back to the tab you were just on. Hold Ctrl to see all your tabs and pick one.
 
 Requires macOS 14 or later, on Apple silicon or Intel.
