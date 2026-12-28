@@ -7,6 +7,10 @@ if CommandLine.arguments.contains("--selftest") {
     precondition(recent.order(["a", "d", "c"]) == ["c", "a", "d"], "closed tabs are dropped")
     precondition(wrap(2, 1, 3) == 0 && wrap(0, -1, 3) == 2 && wrap(0, 1, 1) == 0, "selection wraps")
 
+    var steps: [Int] = []
+    Serial.run { steps.append(1); Serial.run { steps.append(3) }; steps.append(2) }
+    precondition(steps == [1, 2, 3] && !Serial.running, "nested actions wait their turn")
+
     var list = TabList()
     func ids(_ urls: String...) -> [Int] { list.update(urls.map { ($0, "") }); return list.tabs.map(\.id) }
     let start = ids("a", "b", "c", "c")

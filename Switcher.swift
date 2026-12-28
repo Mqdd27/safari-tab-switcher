@@ -27,6 +27,21 @@ struct Recent<T: Hashable> {
 
 func wrap(_ index: Int, _ step: Int, _ count: Int) -> Int { ((index + step) % count + count) % count }
 
+/// Running an AppleScript keeps the main run loop going, so timers, hotkeys, and clicks can fire in the middle
+/// of an action. Anything that talks to Safari or changes the cycle goes through here and waits its turn.
+enum Serial {
+    private(set) static var running = false
+    private static var waiting: [() -> Void] = []
+
+    static func run(_ action: @escaping () -> Void) {
+        waiting.append(action)
+        guard !running else { return }
+        running = true
+        while !waiting.isEmpty { waiting.removeFirst()() }
+        running = false
+    }
+}
+
 // MARK: - Safari through Automation
 
 struct Tab: Equatable {
@@ -255,8 +270,8 @@ final class Switcher {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = ClickableHost(rootView: Overlay(model: model))
-        model.onPick = { [weak self] in self?.model.selection = $0; self?.commit() }
-        model.onClose = { [weak self] in self?.closeSelected() }
+        model.onPick = { [weak self] index in Serial.run { self?.model.selection = index; self?.commit() } }
+        model.onClose = { [weak self] in Serial.run { self?.closeSelected() } }
     }
 
     func advance(_ step: Int) {
@@ -276,6 +291,7 @@ final class Switcher {
     }
 
     func commit() {
+        pendingShow?.cancel()
         guard let snap = state, model.cards.indices.contains(model.selection) else { return end() }
         let tab = model.cards[model.selection].id
         if tab == snap.selected || Safari.run(Safari.selectBody, on: tab, in: snap.window) { recent.touch(tab) }
@@ -337,7 +353,7 @@ final class Switcher {
 
     private func captureSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            if let self, self.state == nil, let snap = Safari.snapshot() { self.capture(snap) }
+            Serial.run { if let self, self.state == nil, let snap = Safari.snapshot() { self.capture(snap) } }
         }
     }
 
@@ -361,10 +377,12 @@ final class Switcher {
             guard let shot = try? await SCScreenshotManager.captureImage(
                       contentFilter: SCContentFilter(desktopIndependentWindow: match), configuration: config),
                   let page = shot.cropping(to: CGRect(x: 0, y: bar * scale, width: 480,
-                                                      height: min((snap.frame.height - bar) * scale, 297))),
-                  // The tab may have changed while the capture was running.
-                  Safari.snapshot()?.selected == snap.selected else { return }
-            self?.model.thumbs[snap.selected] = NSImage(cgImage: page, size: .zero)
+                                                      height: min((snap.frame.height - bar) * scale, 297))) else { return }
+            Serial.run {
+                // The tab may have changed while the capture was running.
+                guard Safari.snapshot()?.selected == snap.selected else { return }
+                self?.model.thumbs[snap.selected] = NSImage(cgImage: page, size: .zero)
+            }
         }
     }
 }
@@ -393,7 +411,7 @@ final class Hotkeys {
             var id = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                               nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            Hotkeys.all[id.id]?()
+            if let action = Hotkeys.all[id.id] { Serial.run(action) }
             return noErr
         }, 1, &spec, nil, nil)
     }()
@@ -461,9 +479,9 @@ final class App: NSObject, NSApplicationDelegate {
         switcher.onEnd = { [weak self] in self?.stopHolding() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.update()
+            Serial.run { self?.update() }
         }
-        update()
+        Serial.run { self.update() }
     }
 
     private func showAccess(_ granted: Bool) {
@@ -487,7 +505,7 @@ final class App: NSObject, NSApplicationDelegate {
             asked = true
             DispatchQueue.global().async {
                 let allowed = Access.safari(prompt: true)
-                DispatchQueue.main.async { if allowed { self.update() } }
+                DispatchQueue.main.async { if allowed { Serial.run { self.update() } } }
             }
             return
         }
@@ -496,7 +514,9 @@ final class App: NSObject, NSApplicationDelegate {
         tabKeys.register([(kVK_Tab, controlKey, { [weak self] in self?.tabPressed(1) }),
                           (kVK_Tab, controlKey | shiftKey, { [weak self] in self?.tabPressed(-1) })])
         if pollTimer == nil {
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.switcher.poll() }
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Serial.run { self?.switcher.poll() }
+            }
             switcher.poll()
         }
     }
@@ -509,7 +529,9 @@ final class App: NSObject, NSApplicationDelegate {
                                (kVK_ANSI_R, controlKey, { switcher.reloadSelected() })])
             // Hotkeys don't report the Control release, so check for it while the key is held.
             let timer = Timer(timeInterval: 1 / 60, repeats: true) { _ in
-                if !CGEventSource.flagsState(.combinedSessionState).contains(.maskControl) { switcher.commit() }
+                // Skip rather than queue: the next tick checks again.
+                guard !Serial.running, !CGEventSource.flagsState(.combinedSessionState).contains(.maskControl) else { return }
+                Serial.run { switcher.commit() }
             }
             RunLoop.main.add(timer, forMode: .common)
             holdTimer = timer
